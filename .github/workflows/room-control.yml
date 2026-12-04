@@ -1,0 +1,35 @@
+name: Windows room controls
+
+on:
+  pull_request:
+    paths:
+      - 'scripts/room-control/**'
+      - 'scripts/build-room-control-bundle.py'
+      - 'tests/room-control.test.ps1'
+      - '.github/workflows/room-control.yml'
+  push:
+    branches: [main, 'feature/living-room-controls']
+    paths:
+      - 'scripts/room-control/**'
+      - 'scripts/build-room-control-bundle.py'
+      - 'tests/room-control.test.ps1'
+      - '.github/workflows/room-control.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  powershell:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Windows PowerShell 5.1 - isolated control and TCP tests
+        shell: powershell
+        run: ./tests/room-control.test.ps1
+      - name: Windows PowerShell 5.1 - parse example config without hardware access
+        shell: powershell
+        run: ./scripts/room-control/RoomControl.ps1 -Action Status -ConfigPath ./scripts/room-control/config.example.json
+      - name: PowerShell 7 - isolated control and TCP tests
+        shell: pwsh
+        run: ./tests/room-control.test.ps1
