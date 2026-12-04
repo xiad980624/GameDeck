@@ -9,65 +9,66 @@ import zipfile
 
 SOURCE_FILES = (
     "RoomControl.Core.ps1",
+    "RoomControl.Feedback.ps1",
+    "RoomControl.Windows.ps1",
     "RoomControl.ps1",
     "Enter-LivingRoom.cmd",
     "Return-To-Desk.cmd",
     "Recover-Monitor.cmd",
-    "Sync-TV-State.cmd",
+    "Check-Status.cmd",
 )
 
-INSTRUCTIONS = """GameDeck 客厅一键控制
+INSTRUCTIONS = """GameDeck 客厅控制 — 开发草稿，尚未测试
 
-先把整个文件夹解压到 Windows 电脑，例如 F:\\GameDeck-Control。
-不要直接在压缩包里运行，也不要只拿走某一个文件。
-需要 Windows 10/11 自带的 Windows PowerShell 5.1；不需要安装 Python。
-GameDeck 和 ControlMyMonitor 使用 config.local.json 中配置的现有程序。
+此版正在改为依据实际状态工作的状态机，不是可直接日常使用的成品。
+电视屏幕和当前信源的实际反馈尚未接通。默认配置会阻止进入客厅，
+不会盲发电源切换键或把网络连通当作电视亮屏。
+仅在明确安排实机验证时使用此开发包；请勿沿用旧版的 Sync-TV-State。
 
-第一次使用
-1. 电视的“关机键设置”保持“智能音箱”。电脑开机并已登录。
-2. 双击 Enter-LivingRoom.cmd。
-3. 首次会询问电视当前状态：1 是智能音箱模式的黑屏，2 是已经亮屏。
-   按实际状态选择。普通关机/断电不能选 1，请先用遥控器开机。
-4. 顺序：启动或复用 GameDeck，必要时亮屏，切 HDMI 1，关闭指定主屏。
+文件准备
+把整个文件夹解压到 Windows 电脑；不要直接在压缩包中运行。
+使用 Windows PowerShell 5.1，GameDeck 和 ControlMyMonitor 路径来自本机配置。
+不要把本机配置、反馈配对密钥或日志传到公开仓库。
 
-日常入口
-Enter-LivingRoom.cmd   进入客厅
-Return-To-Desk.cmd     返回书房：先开启主屏，再发电视电源键进入已配置的音箱模式
-Recover-Monitor.cmd   只开启主屏，不操作电视，不关闭游戏
-Sync-TV-State.cmd     按电视实际状态重新同步记录，不发送电视指令
+入口
+Enter-LivingRoom.cmd   请求客厅目标：电视亮屏、实际显示 HDMI 1、GameDeck 前台、主屏关闭
+Return-To-Desk.cmd     请求书房目标：主屏开启、电视音箱黑屏；不结束游戏
+Recover-Monitor.cmd   只恢复并读回主屏，不访问电视
+Check-Status.cmd      读取设备实际状态，不发送控制指令；此入口会访问已配置的反馈服务
 
-电视状态
-脚本记录的是它上次执行后的预期状态，不是电视实时读回。
-连续点击“进入客厅”或“返回书房”不会重复发送电源键；同一时刻只执行一个操作。
-如果你用原装遥控器/手机单独开关电视、电视断电，或者操作中断后提示状态未知，
-先运行 Sync-TV-State.cmd，按当前实际画面同步。不要把普通关机当作音箱黑屏。
-返回书房不会结束正在运行的 GameDeck 或游戏。
+动作按实际状态补做。每个动作都需要后续读取确认；发送成功不算达成目标。
+只有完整目标连续读到两次才返回 Converged；Blocked/Failed 都是未完成。
+不同配置的并发操作也会被同一个本机用户锁拒绝。
+日志只供诊断，下次操作不会拿日志里的状态当作设备当前状态。
+电视切换键每次操作最多发送一次；结果不明时留下待确认指令，不自动重发。
+之前的待确认指令需要真实反馈确认其目标，不能靠删除记录或手填状态解决。
+进入客厅失败会尝试恢复主屏；恢复结果读不到时仍明确报告失败。
+脚本不更改 Windows 复制/扩展、分辨率或刷新率。
 
-显示器
-只向配置的物理显示器写 D6=4（关）或 D6=1（开）。
-脚本不调用 Windows 显示模式切换，不更改复制/扩展、分辨率或刷新率。
-更换视频接口或接线后，应重新确认 ControlMyMonitor 的物理显示器编号。
-如果电视连接/发送失败，进入客厅流程会尝试恢复主屏。
-网络写入成功不等于电视画面已经成功显示，首次整合仍需在实机观察。
+电视反馈的开发边界
+TCast 已确认的能力是发送控制指令，未找到本机可靠的屏幕/当前信源查询。
+Http 反馈客户端代码已写入，但电视端/硬件反馈服务尚未实现、安装或验证。
+kind=Unavailable、verified=false 是目前正确的默认值。
+verified 表示经过实机对照的适配器能力，不代表电视上次开关状态。
+端口可连、Android 可交互、上次 HDMI 编号或截屏发黑都不能直接代替真实状态。
+不要仅修改 verified 来绕过这个缺口。
 
-范围
-当前交付是电脑上的一键软件入口。实体 Wi-Fi 按钮/接收服务尚未接入。
-电视普通关机后的 Wi-Fi 唤醒此前未成功，本方案依赖智能音箱模式。
-音箱模式耗电量、长时间息屏后的可用性、Windows 整合流程尚需实机确认。
-日志和状态保存在当前 Windows 用户的 LocalAppData\\GameDeck\\RoomControl 下。
-config.local.json 是本机配置，不要上传到公开仓库。
+本轮没有运行自动测试、没有连接电视/显示器、没有生成实机验收结果。
+实体 Wi-Fi 按钮接收服务尚未接入。
 """
 
 
-def build_bundle(config_path: Path, output_path: Path) -> None:
+def build_bundle(config_path: Path, output_path: Path, *, development: bool = False) -> None:
+    if not development:
+        raise ValueError("TV feedback is not implemented/verified; only explicit --development bundles are available")
     source = Path(__file__).resolve().parent / "room-control"
     config = json.loads(config_path.read_text(encoding="utf-8-sig"))
     required = {
         "schemaVersion", "tvAddress", "tvPort", "tvSourceId", "monitorId",
-        "controlMyMonitorPath", "gameDeckPath",
+        "controlMyMonitorPath", "gameDeckPath", "tvFeedback",
     }
-    if set(config) != required or config["schemaVersion"] != 1:
-        raise ValueError("Expected exactly the version 1 room-control configuration fields")
+    if set(config) != required or config["schemaVersion"] != 2:
+        raise ValueError("Expected exactly the version 2 room-control configuration fields")
     output_path.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(output_path, "w", compression=zipfile.ZIP_DEFLATED) as bundle:
         for name in SOURCE_FILES:
@@ -82,5 +83,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("--development", action="store_true", help="Explicitly package the untested development draft")
     args = parser.parse_args()
-    build_bundle(args.config, args.output)
+    build_bundle(args.config, args.output, development=args.development)

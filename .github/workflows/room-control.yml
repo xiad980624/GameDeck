@@ -27,9 +27,9 @@ jobs:
       - name: Windows PowerShell 5.1 - isolated control and TCP tests
         shell: powershell
         run: ./tests/room-control.test.ps1
-      - name: Windows PowerShell 5.1 - parse example config without hardware access
+      - name: Windows PowerShell 5.1 - validate example config without hardware access
         shell: powershell
-        run: ./scripts/room-control/RoomControl.ps1 -Action Status -ConfigPath ./scripts/room-control/config.example.json
+        run: ./scripts/room-control/RoomControl.ps1 -Action ValidateConfig -ConfigPath ./scripts/room-control/config.example.json
       - name: PowerShell 7 - isolated control and TCP tests
         shell: pwsh
         run: ./tests/room-control.test.ps1

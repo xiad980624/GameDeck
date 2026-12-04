@@ -1,152 +1,274 @@
 ﻿#requires -Version 5.1
+# Offline fixtures / localhost only. Deliberately not run during the 2026-12-04 development session.
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2.0
 $root = Split-Path -Parent $PSScriptRoot
 . (Join-Path $root 'scripts/room-control/RoomControl.Core.ps1')
+. (Join-Path $root 'scripts/room-control/RoomControl.Feedback.ps1')
+. (Join-Path $root 'scripts/room-control/RoomControl.Windows.ps1')
 
 function Assert-True {
     param([bool]$Condition, [string]$Message)
     if (-not $Condition) { throw $Message }
 }
-
 function Assert-Throws {
     param([scriptblock]$Operation)
     $thrown = $false
     try { & $Operation } catch { $thrown = $true }
-    Assert-True $thrown 'Expected an operation to fail.'
+    Assert-True $thrown 'Expected failure'
 }
-
 function New-TestRig {
-    param([string]$TvState = 'Speaker')
     $rig = @{
-        State = (New-RoomState -ConfigKey 'test')
-        Events = (New-Object 'Collections.Generic.List[string]')
-        Fail = ''
-        SaveCount = 0
-        FailSave = 0
-        SavedTv = $TvState
+        Monitor = 'On'; Screen = 'Speaker'; InputActive = $false; SourceId = $null
+        Running = $false; WindowReady = $false; Foreground = $false
+        Time = 0; Events = (New-Object 'Collections.Generic.List[string]')
+        Ignore = ''; Fail = ''; AfterPrepare = $null; AfterMonitorOff = $null
+        Journal = @{ schemaVersion = 2; configKey = 'test'; pendingToggle = $null }
+        SavedPending = $null
     }
-    $rig.State.tvExpectedState = $TvState
-    $rig.Operations = @{}
-    foreach ($operation in @('Launch', 'Open', 'Power', 'Hdmi', 'Focus', 'Close')) {
-        $label = $operation
-        $rig.Operations[$operation] = {
-            $rig.Events.Add($label)
-            if ($rig.Fail -eq $label) { throw ('Injected ' + $label + ' failure') }
+    $rig.Operations = @{
+        ReadMonitor = {
+            $rig.Events.Add('ReadMonitor')
+            return @{ power = $rig.Monitor; reason = 'fixture' }
         }.GetNewClosure()
+        ReadGame = {
+            $rig.Events.Add('ReadGame')
+            return @{ running = $rig.Running; windowReady = $rig.WindowReady; foreground = $rig.Foreground; reason = '' }
+        }.GetNewClosure()
+        ReadTv = {
+            $rig.Events.Add('ReadTv')
+            return @{ screen = $rig.Screen; inputActive = $rig.InputActive; sourceId = $rig.SourceId; reason = 'fixture' }
+        }.GetNewClosure()
+        SetMonitor = {
+            param($Value)
+            $rig.Events.Add('Monitor:' + $Value)
+            if ($rig.Fail -eq ('Monitor:' + $Value)) { throw 'Monitor command failed' }
+            if ($rig.Ignore -ne ('Monitor:' + $Value)) { $rig.Monitor = if ($Value -eq 1) { 'On' } else { 'Off' } }
+            if ($Value -eq 4 -and $null -ne $rig.AfterMonitorOff) { & $rig.AfterMonitorOff }
+        }.GetNewClosure()
+        Launch = {
+            $rig.Events.Add('Launch')
+            if ($rig.Fail -eq 'Launch') { throw 'Launch failed' }
+            if ($rig.Ignore -ne 'Launch') { $rig.Running = $true; $rig.WindowReady = $true }
+        }.GetNewClosure()
+        Focus = { $rig.Events.Add('Focus'); if ($rig.Ignore -ne 'Focus') { $rig.Foreground = $true } }.GetNewClosure()
+        PrepareTv = {
+            $rig.Events.Add('PrepareTv')
+            if ($rig.Fail -eq 'PrepareTv') { throw 'Connection failed' }
+            if ($null -ne $rig.AfterPrepare) { & $rig.AfterPrepare }
+        }.GetNewClosure()
+        CloseTv = { $rig.Events.Add('CloseTv') }.GetNewClosure()
+        Power = {
+            $rig.Events.Add('Power')
+            if ($rig.Fail -eq 'Power') { throw 'Ambiguous write failure' }
+            if ($rig.Ignore -ne 'Power') { $rig.Screen = if ($rig.Screen -eq 'On') { 'Speaker' } else { 'On' } }
+        }.GetNewClosure()
+        Hdmi = {
+            $rig.Events.Add('Hdmi')
+            if ($rig.Ignore -ne 'Hdmi') { $rig.InputActive = $true; $rig.SourceId = 15 }
+        }.GetNewClosure()
+        SaveJournal = {
+            param($Journal)
+            $rig.Events.Add('SaveJournal')
+            if ($rig.Fail -eq 'SaveJournal') { throw 'Disk failure' }
+            $rig.SavedPending = $Journal.pendingToggle
+        }.GetNewClosure()
+        Clock = { $rig.Time }.GetNewClosure()
+        Delay = { param($Ms) $rig.Time += $Ms }.GetNewClosure()
+        Log = { param($Message) }
     }
-    $rig.Operations.Monitor = {
-        param($Value)
-        $rig.Events.Add('Monitor:' + $Value)
-        if ($rig.Fail -eq ('Monitor:' + $Value)) { throw 'Injected monitor failure' }
-    }.GetNewClosure()
-    $rig.Operations.Delay = { param($Milliseconds) }.GetNewClosure()
-    $rig.Operations.Log = { param($Message) }.GetNewClosure()
-    $rig.Operations.Save = {
-        param($Current)
-        $rig.SaveCount++
-        if ($rig.FailSave -eq $rig.SaveCount) { throw 'Injected state write failure' }
-        $rig.SavedTv = $Current.tvExpectedState
-        $rig.Events.Add('Saved:' + $Current.tvExpectedState)
-    }.GetNewClosure()
     return $rig
 }
-
-function Test-EventBefore {
-    param($Events, [string]$First, [string]$Second)
-    Assert-True ($Events.IndexOf($First) -ge 0 -and $Events.IndexOf($Second) -gt $Events.IndexOf($First)) "$First must precede $Second"
+function Invoke-TestGoal {
+    param($Rig, [string]$Goal = 'LivingRoom')
+    return Invoke-RoomGoal $Goal $Rig.Operations $Rig.Journal 15
+}
+function Set-AlreadyLiving {
+    param($Rig)
+    $Rig.Screen = 'On'; $Rig.InputActive = $true; $Rig.SourceId = 15
+    $Rig.Monitor = 'Off'; $Rig.Running = $true; $Rig.WindowReady = $true; $Rig.Foreground = $true
+}
+function Assert-Converged {
+    param($Result)
+    Assert-True ($Result.status -eq 'Converged') $Result.reason
+}
+function Assert-NoControlWrites {
+    param($Rig)
+    $writes = @($Rig.Events | Where-Object { $_ -match '^(Power|Hdmi|Launch|Focus|Monitor:)' })
+    Assert-True ($writes.Count -eq 0) ('Unexpected writes: ' + ($writes -join ','))
 }
 
 $cases = [ordered]@{}
-$cases['enter orders launch, TV wake/input, then monitor off; repeated enter never re-toggles'] = {
+$cases['already at target only reads; repeats do not toggle or refocus'] = {
     $rig = New-TestRig
-    Invoke-RoomMode Enter $rig.State $rig.Operations
-    Test-EventBefore $rig.Events 'Launch' 'Power'
-    Test-EventBefore $rig.Events 'Saved:Unknown' 'Power'
-    Test-EventBefore $rig.Events 'Power' 'Hdmi'
-    Test-EventBefore $rig.Events 'Hdmi' 'Monitor:4'
-    Invoke-RoomMode Enter $rig.State $rig.Operations
-    Assert-True (@($rig.Events | Where-Object { $_ -eq 'Power' }).Count -eq 1) 'Duplicate enter toggled power twice.'
-    Assert-True ($rig.State.mode -eq 'LivingRoom') 'Living room state not recorded.'
+    Set-AlreadyLiving $rig
+    Assert-Converged (Invoke-TestGoal $rig)
+    Assert-Converged (Invoke-TestGoal $rig)
+    Assert-NoControlWrites $rig
 }
-$cases['already-on TV is not toggled when entering'] = {
-    $rig = New-TestRig On
-    Invoke-RoomMode Enter $rig.State $rig.Operations
-    Assert-True (-not $rig.Events.Contains('Power')) 'Already-on TV must not be powered off.'
-    Assert-True ($rig.Events.Contains('Hdmi')) 'Already-on TV still needs the HDMI command.'
+$cases['enter converges in verified steps and only then switches monitor off'] = {
+    $rig = New-TestRig
+    Assert-Converged (Invoke-TestGoal $rig)
+    $writes = @($rig.Events | Where-Object { $_ -match '^(Power|Hdmi|Launch|Focus|Monitor:)' })
+    Assert-True (($writes -join ',') -eq 'Launch,Power,Hdmi,Focus,Monitor:4') 'Wrong command order'
+    Assert-True ($rig.Events.IndexOf('SaveJournal') -lt $rig.Events.IndexOf('Power')) 'Toggle was not fenced before send'
+    Assert-True ($null -eq $rig.Journal.pendingToggle) 'Observed toggle target did not clear fence'
+    $rig.Events.Clear()
+    Assert-Converged (Invoke-TestGoal $rig)
+    Assert-NoControlWrites $rig
 }
-$cases['leave restores desk first; repeated leave never wakes TV'] = {
-    $rig = New-TestRig On
-    Invoke-RoomMode Leave $rig.State $rig.Operations
-    Test-EventBefore $rig.Events 'Monitor:1' 'Open'
-    Test-EventBefore $rig.Events 'Monitor:1' 'Power'
-    Invoke-RoomMode Leave $rig.State $rig.Operations
-    Assert-True (@($rig.Events | Where-Object { $_ -eq 'Power' }).Count -eq 1) 'Duplicate leave toggled power twice.'
-    Assert-True ($rig.State.tvExpectedState -eq 'Speaker') 'Leave did not record speaker state.'
+$cases['manual changes between runs are read and repaired without a sync step'] = {
+    $rig = New-TestRig
+    Assert-Converged (Invoke-TestGoal $rig)
+    $rig.Screen = 'Speaker'; $rig.Monitor = 'On'; $rig.Foreground = $false
+    $rig.Events.Clear()
+    Assert-Converged (Invoke-TestGoal $rig)
+    Assert-True ($rig.Events.Contains('Power')) 'External TV change was ignored'
+    Assert-True (-not $rig.Events.Contains('Launch')) 'Existing process was relaunched'
+    Assert-True (-not $rig.Events.Contains('Hdmi')) 'Unchanged input was switched again'
 }
-$cases['unavailable GameDeck/TV or rejected HDMI leaves main monitor on'] = {
-    foreach ($failure in @('Launch', 'Open', 'Hdmi', 'Monitor:4')) {
-        $rig = New-TestRig
-        $rig.Fail = $failure
-        Assert-Throws { Invoke-RoomMode Enter $rig.State $rig.Operations }
-        Assert-True ($rig.Events.Contains('Monitor:1')) "Missing recovery after $failure"
-        if ($failure -ne 'Monitor:4') { Assert-True (-not $rig.Events.Contains('Monitor:4')) 'Monitor switched off before prerequisites succeeded.' }
-        if ($failure -in @('Launch', 'Open')) { Assert-True (-not $rig.Events.Contains('Power')) 'TV toggled before connection succeeded.' }
-        if ($failure -in @('Hdmi', 'Monitor:4')) { Assert-True ($rig.Events.Contains('Close')) 'TV connection leaked.' }
-    }
+$cases['leave restores and reads back monitor before any TV observation or toggle'] = {
+    $rig = New-TestRig
+    Set-AlreadyLiving $rig
+    Assert-Converged (Invoke-TestGoal $rig Desk)
+    Assert-True ($rig.Events.IndexOf('Monitor:1') -lt $rig.Events.IndexOf('ReadTv')) 'TV was queried before desk recovery'
+    Assert-True ($rig.Screen -eq 'Speaker' -and $rig.Monitor -eq 'On') 'Wrong desk target'
+    $rig.Events.Clear()
+    Assert-Converged (Invoke-TestGoal $rig Desk)
+    Assert-NoControlWrites $rig
 }
-$cases['ambiguous power-write failure requires synchronization, never automatic retry'] = {
+$cases['recover needs neither TV nor app nor pending command state'] = {
+    $rig = New-TestRig
+    $rig.Screen = 'Unknown'; $rig.Monitor = 'Unknown'
+    Assert-Converged (Invoke-TestGoal $rig Recover)
+    Assert-True (-not $rig.Events.Contains('ReadTv') -and -not $rig.Events.Contains('ReadGame')) 'Recovery depended on TV/app'
+    Assert-True (-not $rig.Events.Contains('Power')) 'Recovery toggled TV'
+}
+$cases['unknown TV feedback blocks power and monitor-off, and restores dark desk'] = {
+    $rig = New-TestRig
+    $rig.Screen = 'Unknown'; $rig.Monitor = 'Off'
+    $result = Invoke-TestGoal $rig
+    Assert-True ($result.status -eq 'Blocked') 'Unknown feedback must block'
+    Assert-True ($rig.Monitor -eq 'On') 'Desk was not recovered'
+    Assert-True (-not $rig.Events.Contains('Power') -and -not $rig.Events.Contains('Monitor:4')) 'Unknown TV authorized a destructive transition'
+}
+$cases['input must be active, not just the last selected HDMI port'] = {
+    $rig = New-TestRig
+    Set-AlreadyLiving $rig
+    $rig.InputActive = $false; $rig.Monitor = 'On'
+    Assert-Converged (Invoke-TestGoal $rig)
+    Assert-True ($rig.Events.Contains('Hdmi')) 'Home screen with remembered HDMI was treated as active HDMI'
+    $rig = New-TestRig
+    Set-AlreadyLiving $rig
+    $rig.InputActive = $null; $rig.Monitor = 'On'
+    Assert-True ((Invoke-TestGoal $rig).status -eq 'Blocked') 'Unknown active input was accepted'
+    Assert-True (-not $rig.Events.Contains('Monitor:4')) 'Monitor was closed with unknown input'
+}
+$cases['network write success without observed power change never succeeds or retries'] = {
+    $rig = New-TestRig
+    $rig.Ignore = 'Power'
+    Assert-True ((Invoke-TestGoal $rig).status -eq 'Failed') 'Unobserved power write succeeded'
+    Assert-True ($null -ne $rig.SavedPending) 'Pending toggle was lost'
+    Assert-True ((Invoke-TestGoal $rig).status -eq 'Blocked') 'Ambiguous old toggle was retried'
+    Assert-True (@($rig.Events | Where-Object { $_ -eq 'Power' }).Count -eq 1) 'Power was repeated'
+    $rig.Screen = 'On'; $rig.Ignore = ''
+    Assert-Converged (Invoke-TestGoal $rig)
+    Assert-True (@($rig.Events | Where-Object { $_ -eq 'Power' }).Count -eq 1) 'Observed completion still resent power'
+}
+$cases['failed durable command fence prevents sending the power toggle'] = {
+    $rig = New-TestRig
+    $rig.Fail = 'SaveJournal'
+    Assert-True ((Invoke-TestGoal $rig).status -eq 'Failed') 'Journal failure succeeded'
+    Assert-True (-not $rig.Events.Contains('Power')) 'Power sent without durable fence'
+}
+$cases['ambiguous TCP write failure retains pending toggle'] = {
     $rig = New-TestRig
     $rig.Fail = 'Power'
-    Assert-Throws { Invoke-RoomMode Enter $rig.State $rig.Operations }
-    Assert-True ($rig.SavedTv -eq 'Unknown') 'Power uncertainty was not persisted before send.'
-    $rig.Fail = ''
-    Assert-Throws { Invoke-RoomMode Enter $rig.State $rig.Operations }
-    Assert-True (@($rig.Events | Where-Object { $_ -eq 'Power' }).Count -eq 1) 'Uncertain power command was retried.'
+    Assert-True ((Invoke-TestGoal $rig).status -eq 'Failed') 'Write failure succeeded'
+    Assert-True ($rig.SavedPending.target -eq 'On') 'Ambiguous write was not fenced'
 }
-$cases['state write failure before toggle prevents toggle; failure after send leaves disk unknown'] = {
+$cases['remote changes during handshake cause re-planning instead of blind toggle'] = {
     $rig = New-TestRig
-    $rig.FailSave = 1
-    Assert-Throws { Invoke-RoomMode Enter $rig.State $rig.Operations }
-    Assert-True (-not $rig.Events.Contains('Power')) 'Power sent before durable uncertainty marker.'
+    $rig.AfterPrepare = { $rig.Screen = 'On' }.GetNewClosure()
+    Assert-Converged (Invoke-TestGoal $rig)
+    Assert-True (-not $rig.Events.Contains('Power')) 'Stale pre-handshake state toggled an on TV'
+}
+$cases['HDMI or focus acknowledgement alone cannot authorize monitor-off'] = {
+    foreach ($ignored in @('Hdmi', 'Focus')) {
+        $rig = New-TestRig
+        $rig.Ignore = $ignored
+        Assert-True ((Invoke-TestGoal $rig).status -eq 'Failed') 'Unobserved input/focus change succeeded'
+        Assert-True (-not $rig.Events.Contains('Monitor:4')) 'Unverified readiness turned monitor off'
+    }
+}
+$cases['window-less running app times out without waking TV'] = {
     $rig = New-TestRig
-    $rig.FailSave = 2
-    Assert-Throws { Invoke-RoomMode Enter $rig.State $rig.Operations }
-    Assert-True ($rig.SavedTv -eq 'Unknown') 'Failure after power write must retain unknown disk state.'
-    Assert-True ($rig.Events.Contains('Monitor:1')) 'Missing recovery on state failure.'
+    $rig.Running = $true
+    Assert-True ((Invoke-TestGoal $rig).status -eq 'Failed') 'No window was accepted'
+    Assert-True (-not $rig.Events.Contains('Power') -and -not $rig.Events.Contains('Launch')) 'Window wait toggled TV or duplicated app'
 }
-$cases['leave monitor failure never powers TV off'] = {
-    $rig = New-TestRig On
-    $rig.Fail = 'Monitor:1'
-    Assert-Throws { Invoke-RoomMode Leave $rig.State $rig.Operations }
-    Assert-True (-not $rig.Events.Contains('Power')) 'TV changed before main monitor recovery.'
+$cases['monitor readback failure after switch-off triggers recovery'] = {
+    $rig = New-TestRig
+    $rig.AfterMonitorOff = { $rig.Monitor = 'Unknown' }.GetNewClosure()
+    Assert-True ((Invoke-TestGoal $rig).status -eq 'Failed') 'Missing D6 readback was accepted'
+    Assert-True ($rig.Monitor -eq 'On') 'Monitor was not recovered'
 }
-$cases['unknown-state leave still restores main; recovery works without TV or GameDeck'] = {
-    $rig = New-TestRig Unknown
-    Assert-Throws { Invoke-RoomMode Leave $rig.State $rig.Operations }
-    Assert-True ($rig.Events.Contains('Monitor:1')) 'Unknown-state leave failed to restore main.'
-    $rig = New-TestRig Unknown
-    Invoke-RoomMode Recover $rig.State $rig.Operations
-    Assert-True ($rig.Events.Count -eq 1 -and $rig.Events[0] -eq 'Monitor:1') 'Recovery touched TV or app.'
+$cases['failed desk recovery never powers down the TV'] = {
+    $rig = New-TestRig
+    Set-AlreadyLiving $rig
+    $rig.Ignore = 'Monitor:1'
+    Assert-True ((Invoke-TestGoal $rig Desk).status -eq 'Failed') 'Failed monitor recovery succeeded'
+    Assert-True (-not $rig.Events.Contains('Power')) 'TV powered down before confirmed recovery'
 }
-$cases['state persists, resets on corruption/config change, and can be synchronized'] = {
+$cases['external state interference does not create an endless toggle loop'] = {
+    $rig = New-TestRig
+    $rig.AfterMonitorOff = { $rig.Screen = 'Speaker' }.GetNewClosure()
+    Assert-True ((Invoke-TestGoal $rig).status -eq 'Failed') 'External interference was hidden'
+    Assert-True (@($rig.Events | Where-Object { $_ -eq 'Power' }).Count -eq 1) 'Controller fought remote by toggling again'
+    Assert-True ($rig.Monitor -eq 'On') 'Interference left desk black'
+}
+$cases['command fence survives restart and corruption never invents state'] = {
     $directory = Join-Path ([IO.Path]::GetTempPath()) ('gamedeck-room-test-' + [Guid]::NewGuid().ToString('N'))
-    $path = Join-Path $directory 'state.json'
+    $path = Join-Path $directory 'commands.json'
     try {
-        $state = Read-RoomState $path 'one'
-        Assert-True ($state.tvExpectedState -eq 'Unknown') 'Fresh state guessed TV power.'
-        Set-RoomExpectedTvState $state Speaker
-        Write-RoomState $path $state
-        Assert-True ((Read-RoomState $path 'one').tvExpectedState -eq 'Speaker') 'State not persisted.'
-        Set-RoomExpectedTvState $state On
-        Write-RoomState $path $state
-        Assert-True ((Read-RoomState $path 'one').tvExpectedState -eq 'On') 'Atomic replacement failed.'
-        Assert-True ((Read-RoomState $path 'two').tvExpectedState -eq 'Unknown') 'Different device inherited power state.'
+        $journal = Read-RoomCommandJournal $path 'one'
+        Assert-True ($null -eq $journal.pendingToggle) 'New journal invented a pending command'
+        $journal.pendingToggle = @{ target = 'On'; commandId = 'example' }
+        Write-RoomCommandJournal $path $journal
+        Assert-True ((Read-RoomCommandJournal $path 'one').pendingToggle.target -eq 'On') 'Fence was lost'
+        $journal.pendingToggle = $null
+        Write-RoomCommandJournal $path $journal
+        Assert-True ($null -eq (Read-RoomCommandJournal $path 'one').pendingToggle) 'Atomic replacement failed'
+        Assert-Throws { Read-RoomCommandJournal $path 'two' }
         [IO.File]::WriteAllText($path, '{truncated')
-        Assert-True ((Read-RoomState $path 'one').tvExpectedState -eq 'Unknown') 'Corruption guessed TV power.'
+        Assert-Throws { Read-RoomCommandJournal $path 'one' }
     }
     finally { if (Test-Path -LiteralPath $directory) { Remove-Item -LiteralPath $directory -Recurse -Force } }
 }
+$cases['stale, replayed, wrong-device or malformed feedback stays Unknown'] = {
+    $valid = '{"schemaVersion":1,"requestId":"nonce","deviceId":"tv-one","sampleAgeMs":0,"screen":"On","inputActive":true,"sourceId":15,"screenEvidence":"live panel sensor","inputEvidence":"live active source"}'
+    $value = $valid | ConvertFrom-Json
+    Assert-True ((ConvertFrom-RoomTvFeedback $value nonce tv-one 100).screen -eq 'On') 'Fresh feedback rejected'
+    foreach ($field in @('requestId', 'deviceId', 'sampleAgeMs', 'inputActive', 'screenEvidence', 'sourceId')) {
+        $value = $valid | ConvertFrom-Json
+        switch ($field) {
+            'sampleAgeMs' { $value.$field = 4000 }
+            'inputActive' { $value.$field = 'true' }
+            'screenEvidence' { $value.$field = '' }
+            'sourceId' { $value.$field = '15' }
+            default { $value.$field = 'wrong' }
+        }
+        Assert-True ((ConvertFrom-RoomTvFeedback $value nonce tv-one 100).screen -eq 'Unknown') ('Invalid ' + $field + ' accepted')
+    }
+    Assert-True ((ConvertFrom-RoomTvFeedback ($valid | ConvertFrom-Json) nonce tv-one 4000).screen -eq 'Unknown') 'Slow reply accepted'
+}
+$cases['unavailable or unverified feedback never makes a network request'] = {
+    $config = @{ tvFeedback = @{ kind = 'Unavailable'; verified = $false } }
+    Assert-True ((Get-RoomTvObservation $config).screen -eq 'Unknown') 'Missing adapter fabricated TV power'
+    $config.tvFeedback.kind = 'Http'
+    Assert-True ((Get-RoomTvObservation $config).screen -eq 'Unknown') 'Unverified adapter was called'
+}
+
 $cases['actual TCP frames contain big-endian UTF-8 lengths and verified TCL commands'] = {
     $listener = New-Object Net.Sockets.TcpListener([Net.IPAddress]::Loopback, 0)
     $connection = $null
@@ -190,7 +312,7 @@ $cases['actual TCP frames contain big-endian UTF-8 lengths and verified TCL comm
     }
 }
 $cases['PowerShell source parses and has UTF-8 BOM for Windows PowerShell 5.1 Chinese text'] = {
-    foreach ($path in @((Join-Path $root 'scripts/room-control/RoomControl.ps1'), (Join-Path $root 'scripts/room-control/RoomControl.Core.ps1'))) {
+    foreach ($path in @(Get-ChildItem (Join-Path $root 'scripts/room-control') -Filter '*.ps1' | Select-Object -ExpandProperty FullName)) {
         $tokens = $null
         $errors = $null
         [void][Management.Automation.Language.Parser]::ParseFile($path, [ref]$tokens, [ref]$errors)
@@ -199,6 +321,7 @@ $cases['PowerShell source parses and has UTF-8 BOM for Windows PowerShell 5.1 Ch
         Assert-True ($bytes[0] -eq 239 -and $bytes[1] -eq 187 -and $bytes[2] -eq 191) 'Missing UTF-8 BOM.'
     }
 }
+
 
 $failures = 0
 foreach ($case in $cases.GetEnumerator()) {
