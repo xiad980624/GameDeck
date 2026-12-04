@@ -28,3 +28,6 @@ credentials/
 # Local TypeScript and Tauri build metadata.
 *.tsbuildinfo
 /apps/desktop/src-tauri/gen/
+
+# Machine-specific room controls stay in the local delivery bundle.
+/scripts/room-control/config.local.json

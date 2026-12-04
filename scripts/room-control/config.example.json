@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 2,
+  "tvAddress": "192.0.2.80",
+  "tvPort": 6553,
+  "tvSourceId": 15,
+  "monitorId": "\\\\.\\DISPLAY1\\Monitor1",
+  "controlMyMonitorPath": "C:\\Tools\\ControlMyMonitor\\ControlMyMonitor.exe",
+  "gameDeckPath": "C:\\Games\\GameDeck\\GameDeck.exe",
+  "tvFeedback": {
+    "kind": "Unavailable",
+    "verified": false,
+    "endpoint": "",
+    "deviceId": "",
+    "bearerToken": ""
+  }
+}
